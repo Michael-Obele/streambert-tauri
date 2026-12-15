@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-local-media-url"
+description = "Enables the local_media_url command without any pre-configured scope."
+commands.allow = ["local_media_url"]
+
+[[permission]]
+identifier = "deny-local-media-url"
+description = "Denies the local_media_url command without any pre-configured scope."
+commands.deny = ["local_media_url"]

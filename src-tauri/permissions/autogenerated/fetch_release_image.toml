@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fetch-release-image"
+description = "Enables the fetch_release_image command without any pre-configured scope."
+commands.allow = ["fetch_release_image"]
+
+[[permission]]
+identifier = "deny-fetch-release-image"
+description = "Denies the fetch_release_image command without any pre-configured scope."
+commands.deny = ["fetch_release_image"]

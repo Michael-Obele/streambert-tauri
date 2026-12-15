@@ -1,0 +1,434 @@
+# Release pipeline — streambert-tauri (Tauri 2.13, custom updater, no tauri-plugin-updater)
+#
+# What this does:
+#   - Push a tag `vX.Y.Z`  -> build Linux/Windows/macOS bundles, publish a GitHub
+#     release with all assets + SHA256SUMS.txt, then mirror to Codeberg if enabled.
+#   - workflow_dispatch    -> same builds, artifacts only, NO publish (dry run).
+#
+# REQUIRED SECRETS: none for the GitHub release. The release job uses the
+# built-in GITHUB_TOKEN with job-level `permissions: contents: write`
+# (every other job stays at the workflow-level `contents: read`).
+# OPTIONAL SECRET: CODEBERG_TOKEN — enables the Codeberg mirror step in the
+# release job. Unset/empty = mirror step is skipped, release still succeeds.
+# No other secrets exist yet. Do not add signing secrets until Q5 is decided.
+#
+# SIGNING STATUS: UNSIGNED BUILDS (Q5 owner decision pending).
+#   No code-signing or notarization is configured (tauri.conf.json has no
+#   signing config, and this workflow passes no signing secrets), so Windows
+#   SmartScreen and macOS Gatekeeper warnings are expected. TODO(Q5): owner
+#   decides on Windows certificate + Apple signing/notarization, then add the
+#   matching Tauri bundle signing config and secrets in one change. Note the
+#   custom updater (src/lib/updates.ts + src-tauri/src/commands/updates.rs)
+#   does not verify bundle signatures, so Tauri updater signing keys
+#   (TAURI_SIGNING_PRIVATE_KEY etc.) are NOT needed unless the updater is
+#   later migrated to tauri-plugin-updater.
+#
+# TAG CONVENTION: tag `vX.Y.Z` must equal the version in
+#   src-tauri/tauri.conf.json (guarded in the linux + release jobs; the guard
+#   also checks package.json and src-tauri/Cargo.toml). Bump all three
+#   before tagging — see RELEASE.md.
+#
+# PACMAN CHOICE (F1, Task 26): pacman is EXCLUDED from this pipeline. The
+#   Tauri 2.13 pacman bundle emits an AUR source tarball + PKGBUILD, not the
+#   `.pacman` file the in-app updater selects (src/lib/updates.ts:159 matches
+#   `.pacman` only). Publishing the tarball here would add a non-updater asset
+#   for manual Arch/AUR use; instead Arch users build it locally — see
+#   RELEASE.md "Pacman / Arch" section. Revisit only with an owner decision.
+#
+# macOS: ONE UNIVERSAL DMG (decision, Task 27 micro-fix):
+#   The macos job is a single macos-14 job building
+#   --target universal-apple-darwin --bundles dmg after
+#   rustup target add aarch64-apple-darwin x86_64-apple-darwin, so one
+#   .dmg asset contains both Apple-silicon and Intel slices and works on
+#   every Mac. Two reasons, both verified in Task 27:
+#   (1) Retired Intel runners: the old macos-13 (x86_64) runner label is
+#       unknown to actionlint 1.7.12, so a separate Intel leg may not
+#       schedule at all. Cross-building both slices from macos-14 removes
+#       that dependency (and the matrix) entirely.
+#   (2) Updater selection is extension-only: src/lib/updates.ts selects
+#       release assets BY EXTENSION ONLY (name lowercased, then
+#       endsWith); .dmg maps to the single key assets.dmg, and Rust
+#       detect_format_pure (src-tauri/src/commands/updates.rs:130)
+#       returns "dmg" on macOS (never "dmg_arm64" as a selected format).
+#       With separate arm/x64 DMGs the two assets would collapse into
+#       that one slot (last iterated wins). One universal .dmg fits the
+#       single "dmg" format exactly: no arch choice, no collision, and
+#       the in-app updater offers the right build on both architectures.
+#   Trade-off accepted: the universal DMG is larger (both slices) and
+#   the build takes longer; correctness for both Mac families wins.
+#   See RELEASE.md.
+#
+# Action pins (majors only, no floating @latest):
+#   actions/checkout@v4, actions/cache@v4, actions/upload-artifact@v4,
+#   actions/download-artifact@v4, oven-sh/setup-bun@v2,
+#   dtolnay/rust-toolchain@stable (branch ref per that action's usage),
+#   softprops/action-gh-release@v2.
+
+name: Release
+
+"on":
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (deb / rpm / AppImage)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      # Fail fast (tag pushes only) before spending build time: vX.Y.Z must
+      # match tauri.conf.json, package.json and Cargo.toml [package].version.
+      - name: Guard tag matches version files (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          conf_version="$(jq -r .version src-tauri/tauri.conf.json)"
+          pkg_version="$(jq -r .version package.json)"
+          cargo_version="$(awk '/^\[package\]/{f=1} f&&/^version[[:space:]]*=/{print; exit}' src-tauri/Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')"
+          echo "tag=$tag_version tauri.conf.json=$conf_version package.json=$pkg_version Cargo.toml=$cargo_version"
+          if [ "$tag_version" != "$conf_version" ] || [ "$tag_version" != "$pkg_version" ] || [ "$tag_version" != "$cargo_version" ]; then
+            echo "::error::Tag v$tag_version does not match all version files. Bump package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml [package] version to the same X.Y.Z, then re-tag. See RELEASE.md."
+            exit 1
+          fi
+
+      - name: Cache Cargo and Bun downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.bun/install/cache
+            src-tauri/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Tauri 2.13 Linux prerequisites + rpmbuild (the `rpm` package provides
+      # rpmbuild, needed for the rpm bundle). libwebkit2gtk-4.1-dev is the
+      # WebKitGTK 4.1 dev package Tauri 2 links against on Linux.
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libssl-dev build-essential curl wget file patchelf rpm libxdo-dev
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      # actions/cache cannot exclude a subpath from its path list (there is
+      # no clean **/bundle exclusion), so src-tauri/target is cached whole
+      # and may restore a PRIOR release's bundle/ output. Deleting
+      # bundle/ here, immediately before building, makes that staleness
+      # moot; the registry and target caches remain useful.
+      - name: Remove stale bundles restored from cache
+        shell: bash
+        run: rm -rf src-tauri/target/release/bundle
+
+      # One invocation for all bundles: separate `--bundles X` runs re-pay the
+      # cargo release build because bundling patches the binary in place
+      # (Task 26, F4). APPIMAGE_EXTRACT_AND_RUN avoids needing FUSE on runners
+      # for the linuxdeploy AppImage used by the AppImage bundler.
+      - name: Build Linux bundles (deb, rpm, AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: bun run tauri build --bundles deb,rpm,appimage
+
+      # Three SINGLE-pattern uploads (chosen fix for artifact nesting):
+      # upload-artifact v4 strips each artifact down to the least common
+      # ancestor (LCA) of its paths, so one multi-path upload spanning
+      # bundle/deb, bundle/rpm and bundle/appimage would nest the files
+      # under deb/, rpm/, appimage/ inside the artifact and break the flat
+      # release-assets merge in the release job. With a single glob per
+      # upload, the bundle subdir itself is the LCA, so each artifact
+      # contains just its file(s) at the artifact root.
+      - name: Upload Linux deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+
+      - name: Upload Linux rpm
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-rpm
+          path: src-tauri/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows (NSIS exe)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      # Expected output (Tauri 2 default NSIS naming, not locally built yet):
+      #   src-tauri/target/release/bundle/nsis/streambert-tauri_<version>_x64-setup.exe
+      # `windows-latest` is used as specified; pin a dated windows image here
+      # instead if runner drift ever breaks the NSIS build.
+      #
+      # WebView2: tauri.conf.json sets no bundle.windows.webviewInstallMode
+      # (its bundle section has no windows key at all), so the Tauri 2
+      # default applies: downloadBootstrapper (silent=true in the CLI
+      # schema). The NSIS installer therefore does NOT embed WebView2; at
+      # install time it downloads the WebView2 bootstrapper when the
+      # runtime is missing, so that case needs an internet connection.
+      # For contrast: embedBootstrapper adds only ~1.8MB but still
+      # downloads the full runtime online at install; offlineInstaller
+      # adds ~127MB, embeds the full runtime, and works offline. (Schema
+      # notes downloadBootstrapper is not recommended on Windows 7.)
+      - name: Build Windows NSIS installer
+        run: bun run tauri build --bundles nsis
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-assets
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (universal DMG)
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: dtolnay/rust-toolchain@stable
+
+      # One job, both architectures: a universal-apple-darwin build needs
+      # both underlying targets installed on this (Apple silicon) runner.
+      # This replaces the old macos-14/arm + macos-13/intel matrix: the
+      # macos-13 Intel runner label is retired (unknown to actionlint
+      # 1.7.12), and one universal .dmg fits the updater's single
+      # extension-only "dmg" slot on both architectures (see the header
+      # note and RELEASE.md). No matrix, no rename step.
+      - name: Add Rust targets (arm64 + x86_64 for universal)
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Install JS dependencies
+        run: bun install --frozen-lockfile
+
+      # Expected output (Tauri 2 default universal DMG naming, not locally
+      # built yet): a single .dmg under
+      #   src-tauri/target/universal-apple-darwin/release/bundle/dmg/
+      # The upload glob below is directory + extension based, and
+      # if-no-files-found: error fails the run loudly if the expected
+      # output is absent or renamed on the first real run.
+      - name: Build macOS universal DMG
+        run: bun run tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: List macOS DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg_dir="src-tauri/target/universal-apple-darwin/release/bundle/dmg"
+          shopt -s nullglob
+          files=("$dmg_dir"/*.dmg)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No .dmg produced in $dmg_dir"
+            ls -R src-tauri/target/universal-apple-darwin/release/bundle || true
+            exit 1
+          fi
+          ls -lh "${files[@]}"
+
+      - name: Upload macOS assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release (tag pushes only)
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    # Tag pushes only: the event must be a push AND the ref a tag, so a
+    # workflow_dispatch run started from a tag ref stays a dry run
+    # (build artifacts only; this job, any publish, and the Codeberg
+    # mirror are all skipped).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    env:
+      # Job-level so the Codeberg step's `if:` can test it. Empty when the
+      # optional CODEBERG_TOKEN secret is not set -> mirror step skipped.
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Re-check before publishing (defense in depth behind the linux guard):
+      # never publish a release whose tag disagrees with the app version.
+      - name: Guard tag matches version files
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          conf_version="$(jq -r .version src-tauri/tauri.conf.json)"
+          pkg_version="$(jq -r .version package.json)"
+          cargo_version="$(awk '/^\[package\]/{f=1} f&&/^version[[:space:]]*=/{print; exit}' src-tauri/Cargo.toml | sed 's/.*"\([^"]*\)".*/\1/')"
+          echo "tag=$tag_version tauri.conf.json=$conf_version package.json=$pkg_version Cargo.toml=$cargo_version"
+          if [ "$tag_version" != "$conf_version" ] || [ "$tag_version" != "$pkg_version" ] || [ "$tag_version" != "$cargo_version" ]; then
+            echo "::error::Tag v$tag_version does not match all version files. Bump package.json, src-tauri/tauri.conf.json and src-tauri/Cargo.toml [package] version to the same X.Y.Z, then re-tag. See RELEASE.md."
+            exit 1
+          fi
+
+      # Every artifact is flat at its root (single-pattern uploads; see the
+      # linux job), so merge-multiple lands all files directly in
+      # release-assets/ with no bundle/* subdirectories.
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*"
+          path: release-assets
+          merge-multiple: true
+
+      # Expected-set assertion BEFORE checksums/publish: at least one of
+      # each published format must be present FLAT in release-assets/.
+      # On failure, list everything that did arrive (recursively, so any
+      # nesting bug is visible in the log) and fail the run here, rather
+      # than publishing an incomplete release.
+      - name: Verify expected release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          ls -lh release-assets
+          missing=0
+          for pat in '*.deb' '*.rpm' '*.AppImage' '*.exe' '*.dmg'; do
+            files=(release-assets/$pat)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "::error::Missing expected asset pattern $pat in release-assets/"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::Release asset set incomplete; downloaded files were:"
+            find release-assets -type f | LC_ALL=C sort || true
+            exit 1
+          fi
+          ls -1 release-assets/*.deb release-assets/*.rpm release-assets/*.AppImage release-assets/*.exe release-assets/*.dmg
+
+      # SHA256SUMS.txt (sorted, bare filenames) is generated inside
+      # release-assets/ so it is uploaded as a release asset itself.
+      # Tauri-generated filenames contain no spaces, so xargs is safe here.
+      - name: Compute SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          find release-assets -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > asset-list.txt
+          (cd release-assets && xargs sha256sum < ../asset-list.txt > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Streambert Tauri ${{ github.ref_name }}
+          body: |
+            ## Streambert Tauri ${{ github.ref_name }}
+
+            Unsigned release build (no code-signing/notarization yet; Q5 signing decision pending).
+            Windows SmartScreen and macOS Gatekeeper may warn on first launch.
+
+            ### Assets
+            - Linux: `.deb`, `.rpm`, `.AppImage`
+            - Windows: NSIS `.exe` setup
+            - macOS: one universal `.dmg` (Apple silicon + Intel) — the same download works on every Mac, and the in-app updater's single `dmg` slot matches it directly (see RELEASE.md).
+            - `SHA256SUMS.txt`: verify a download with `sha256sum -c SHA256SUMS.txt` in the folder with the file.
+
+            Pacman/Arch: no `.pacman` updater asset in this release; see RELEASE.md for the manual PKGBUILD/makepkg path.
+          files: |
+            release-assets/*.deb
+            release-assets/*.rpm
+            release-assets/*.AppImage
+            release-assets/*.exe
+            release-assets/*.dmg
+            release-assets/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # OPTIONAL Codeberg mirror — runs only when secrets.CODEBERG_TOKEN is set.
+      #
+      # UNVERIFIED ENDPOINTS: this uses the Forgejo/Gitea API shapes
+      # (POST /api/v1/repos/{owner}/{repo}/releases, then
+      # POST .../releases/{id}/assets?name=<file> with `Authorization: token`).
+      # The Codeberg repo Michael-Obele/streambert-tauri may not exist yet and
+      # these calls have not been tested against a live repo. When the repo
+      # exists, verify: (1) create-release JSON field names (tag_name/
+      # name/body/draft/prerelease/target_commitish — the current Forgejo
+      # keys, used below), (2) asset upload form field (`attachment`,
+      # used below), (3) token scopes (repo write). Adjust this step
+      # before first use if the live API disagrees.
+      #
+      # FAILURE MODE: this step intentionally runs AFTER the GitHub release is
+      # published and has `continue-on-error: false`. If it fails (bad token,
+      # wrong fields, repo missing, duplicate release), the workflow run goes
+      # red but the GitHub release stands — re-run this job after fixing the
+      # cause, or mirror manually. It is not idempotent: a partial Codeberg
+      # release (409 on re-create) must be deleted on Codeberg first.
+      #
+      # Note: Codeberg asset download URLs are /attachments/<uuid>, which the
+      # Rust updater's trusted-source table accepts (updates.rs codeberg
+      # entry, path_prefix /attachments/). The frontend checker tolerates
+      # both asset URL field names (browser_download_url ?? download_url in
+      # src/lib/updates.ts), so either Codeberg asset shape parses; the
+      # mirror endpoints above remain unverified against a live repo.
+      - name: Mirror release to Codeberg (optional, needs CODEBERG_TOKEN)
+        if: ${{ env.CODEBERG_TOKEN != '' }}
+        continue-on-error: false
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          api="https://codeberg.org/api/v1/repos/Michael-Obele/streambert-tauri/releases"
+          note="Streambert Tauri $TAG_NAME — unsigned build, mirror of the GitHub release. Verify downloads with SHA256SUMS.txt."
+          jq -n --arg tag "$TAG_NAME" --arg title "Streambert Tauri $TAG_NAME" --arg note "$note" --arg sha "$GITHUB_SHA" \
+            '{tag_name: $tag, name: $title, body: $note, draft: false, prerelease: false, target_commitish: $sha}' \
+            > /tmp/codeberg-release.json
+          curl -fsSL -X POST "$api" \
+            -H "Authorization: token $CODEBERG_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data @/tmp/codeberg-release.json > /tmp/codeberg-release-response.json
+          release_id="$(jq -r '.id // empty' /tmp/codeberg-release-response.json)"
+          if [ -z "$release_id" ]; then
+            echo "::error::Codeberg release create returned no id:"
+            cat /tmp/codeberg-release-response.json
+            exit 1
+          fi
+          echo "Codeberg release id: $release_id"
+          for f in release-assets/*; do
+            [ -f "$f" ] || continue
+            echo "uploading $f"
+            curl -fsSL -X POST "$api/$release_id/assets?name=$(basename "$f")" \
+              -H "Authorization: token $CODEBERG_TOKEN" \
+              -F "attachment=@$f"
+          done

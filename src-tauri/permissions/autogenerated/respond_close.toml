@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-respond-close"
+description = "Enables the respond_close command without any pre-configured scope."
+commands.allow = ["respond_close"]
+
+[[permission]]
+identifier = "deny-respond-close"
+description = "Denies the respond_close command without any pre-configured scope."
+commands.deny = ["respond_close"]

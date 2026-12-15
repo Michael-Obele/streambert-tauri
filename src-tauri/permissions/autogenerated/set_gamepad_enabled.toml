@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-gamepad-enabled"
+description = "Enables the set_gamepad_enabled command without any pre-configured scope."
+commands.allow = ["set_gamepad_enabled"]
+
+[[permission]]
+identifier = "deny-set-gamepad-enabled"
+description = "Denies the set_gamepad_enabled command without any pre-configured scope."
+commands.deny = ["set_gamepad_enabled"]

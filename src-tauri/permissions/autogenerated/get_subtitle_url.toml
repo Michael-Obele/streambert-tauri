@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-subtitle-url"
+description = "Enables the get_subtitle_url command without any pre-configured scope."
+commands.allow = ["get_subtitle_url"]
+
+[[permission]]
+identifier = "deny-get-subtitle-url"
+description = "Denies the get_subtitle_url command without any pre-configured scope."
+commands.deny = ["get_subtitle_url"]

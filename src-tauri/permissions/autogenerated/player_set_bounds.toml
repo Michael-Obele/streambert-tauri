@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-player-set-bounds"
+description = "Enables the player_set_bounds command without any pre-configured scope."
+commands.allow = ["player_set_bounds"]
+
+[[permission]]
+identifier = "deny-player-set-bounds"
+description = "Denies the player_set_bounds command without any pre-configured scope."
+commands.deny = ["player_set_bounds"]

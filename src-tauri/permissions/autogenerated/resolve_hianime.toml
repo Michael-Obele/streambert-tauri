@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-resolve-hianime"
+description = "Enables the resolve_hianime command without any pre-configured scope."
+commands.allow = ["resolve_hianime"]
+
+[[permission]]
+identifier = "deny-resolve-hianime"
+description = "Denies the resolve_hianime command without any pre-configured scope."
+commands.deny = ["resolve_hianime"]

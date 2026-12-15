@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hianime-player-url"
+description = "Enables the hianime_player_url command without any pre-configured scope."
+commands.allow = ["hianime_player_url"]
+
+[[permission]]
+identifier = "deny-hianime-player-url"
+description = "Denies the hianime_player_url command without any pre-configured scope."
+commands.deny = ["hianime_player_url"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-subtitle-file"
+description = "Enables the delete_subtitle_file command without any pre-configured scope."
+commands.allow = ["delete_subtitle_file"]
+
+[[permission]]
+identifier = "deny-delete-subtitle-file"
+description = "Denies the delete_subtitle_file command without any pre-configured scope."
+commands.deny = ["delete_subtitle_file"]

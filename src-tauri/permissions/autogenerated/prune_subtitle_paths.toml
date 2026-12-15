@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prune-subtitle-paths"
+description = "Enables the prune_subtitle_paths command without any pre-configured scope."
+commands.allow = ["prune_subtitle_paths"]
+
+[[permission]]
+identifier = "deny-prune-subtitle-paths"
+description = "Denies the prune_subtitle_paths command without any pre-configured scope."
+commands.deny = ["prune_subtitle_paths"]

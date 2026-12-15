@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discord-rpc-update-activity"
+description = "Enables the discord_rpc_update_activity command without any pre-configured scope."
+commands.allow = ["discord_rpc_update_activity"]
+
+[[permission]]
+identifier = "deny-discord-rpc-update-activity"
+description = "Denies the discord_rpc_update_activity command without any pre-configured scope."
+commands.deny = ["discord_rpc_update_activity"]

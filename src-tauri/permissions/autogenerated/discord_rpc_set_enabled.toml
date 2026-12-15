@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discord-rpc-set-enabled"
+description = "Enables the discord_rpc_set_enabled command without any pre-configured scope."
+commands.allow = ["discord_rpc_set_enabled"]
+
+[[permission]]
+identifier = "deny-discord-rpc-set-enabled"
+description = "Denies the discord_rpc_set_enabled command without any pre-configured scope."
+commands.deny = ["discord_rpc_set_enabled"]

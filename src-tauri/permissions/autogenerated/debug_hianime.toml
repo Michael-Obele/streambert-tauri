@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-debug-hianime"
+description = "Enables the debug_hianime command without any pre-configured scope."
+commands.allow = ["debug_hianime"]
+
+[[permission]]
+identifier = "deny-debug-hianime"
+description = "Denies the debug_hianime command without any pre-configured scope."
+commands.deny = ["debug_hianime"]

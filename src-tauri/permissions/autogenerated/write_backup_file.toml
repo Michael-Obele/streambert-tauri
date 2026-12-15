@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-write-backup-file"
+description = "Enables the write_backup_file command without any pre-configured scope."
+commands.allow = ["write_backup_file"]
+
+[[permission]]
+identifier = "deny-write-backup-file"
+description = "Denies the write_backup_file command without any pre-configured scope."
+commands.deny = ["write_backup_file"]

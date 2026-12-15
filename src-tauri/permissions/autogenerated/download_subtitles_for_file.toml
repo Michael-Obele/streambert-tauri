@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-download-subtitles-for-file"
+description = "Enables the download_subtitles_for_file command without any pre-configured scope."
+commands.allow = ["download_subtitles_for_file"]
+
+[[permission]]
+identifier = "deny-download-subtitles-for-file"
+description = "Denies the download_subtitles_for_file command without any pre-configured scope."
+commands.deny = ["download_subtitles_for_file"]

@@ -1,0 +1,15 @@
+pub mod blockstats;
+pub mod discord;
+pub mod downloads;
+pub mod external_player;
+pub mod hianime;
+pub mod hianime_server;
+pub mod local_media;
+pub mod misc;
+pub mod pip;
+pub mod player_webview;
+pub mod secrets;
+pub mod storage;
+pub mod subtitles;
+pub mod tweaks;
+pub mod updates;
