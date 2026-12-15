@@ -214,7 +214,10 @@ jobs:
 
   macos:
     name: macOS (universal DMG)
-    runs-on: macos-14
+    # macos-latest (not pinned macos-14): the macos-14 label began
+    # instant-cancelling with empty steps in Dec 2026 (retired image);
+    # latest always resolves to a current Apple-silicon runner.
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
